@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Potential Energy Surface</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      font-family: Arial, "Noto Sans TC", sans-serif;
+      background: #111827;
+      color: white;
+    }
+
+    #app {
+      width: 100%;
+      height: 100%;
+    }
+
+    #panel {
+      position: absolute;
+      z-index: 10;
+      top: 16px;
+      left: 16px;
+      width: 290px;
+      padding: 18px;
+      border-radius: 14px;
+      background: rgba(17, 24, 39, 0.9);
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(6px);
+    }
+
+    #panel h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+    }
+
+    #panel h2 {
+      margin: 0 0 16px;
+      color: #93c5fd;
+      font-size: 14px;
+      font-weight: normal;
+    }
+
+    #panel label {
+      display: block;
+      margin-top: 13px;
+      margin-bottom: 5px;
+      color: #d1d5db;
+      font-size: 13px;
+    }
+
+    #panel select,
+    #panel input,
+    #panel button {
+      width: 100%;
+    }
+
+    #panel select,
+    #panel button {
+      padding: 9px;
+      border: 1px solid #4b5563;
+      border-radius: 7px;
+      background: #1f2937;
+      color: white;
+      font-size: 14px;
+    }
+
+    #panel select {
+      cursor: pointer;
+    }
+
+    #panel input[type="range"] {
+      cursor: pointer;
+    }
+
+    #panel button {
+      margin-top: 16px;
+      border: none;
+      background: #2563eb;
+      cursor: pointer;
+    }
+
+    #panel button:hover {
+      background: #1d4ed8;
+    }
+
+    .value {
+      float: right;
+      color: #93c5fd;
+    }
+
+    #information {
+      margin-top: 14px;
+      padding: 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #d1d5db;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    #status {
+      margin-top: 10px;
+      color: #facc15;
+      font-size: 12px;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="app"></div>
+
+  <div id="panel">
+    <h1>3D Potential Energy Surface</h1>
+    <h2>化學動力學互動模擬</h2>
+
+    <label for="model">勢能模型</label>
+    <select id="model">
+      <option value="doubleWell">Double-well surface</option>
+      <option value="gaussian">Two Gaussian wells</option>
+      <option value="mullerBrown">Müller–Brown-like surface</option>
+    </select>
+
+    <label for="resolution">
+      網格解析度
+      <span class="value" id="resolutionValue">80</span>
+    </label>
+
+    <input
+      id="resolution"
+      type="range"
+      min="30"
+      max="150"
+      value="80"
+    />
+
+    <label for="verticalScale">
+      垂直能量尺度
+      <span class="value" id="verticalScaleValue">1.0</span>
+    </label>
+
+    <input
+      id="verticalScale"
+      type="range"
+      min="0.2"
+      max="3.0"
+      step="0.1"
+      value="1.0"
+    />
+
+    <label>
+      <input id="showPath" type="checkbox" checked />
+      顯示反應路徑
+    </label>
+
+    <label>
+      <input id="animateParticle" type="checkbox" checked />
+      播放粒子動畫
+    </label>
+
+    <button id="resetCamera">重設視角</button>
+
+    <div id="information">
+      <strong>操作方式</strong><br />
+      左鍵拖曳：旋轉<br />
+      滑鼠滾輪：縮放<br />
+      右鍵拖曳：平移
+    </div>
+
+    <div id="status">
+      正在建立 PES...
+    </div>
+  </div>
+
+  <!-- Three.js 模組設定 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.161.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.161.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    let scene;
+    let camera;
+    let renderer;
+    let controls;
+
+    let surfaceMesh;
+    let reactionPath;
+    let reactionParticle;
+    let transitionMarker;
+
+    let animationProgress = 0;
+
+    const app = document.getElementById("app");
+
+    const modelSelect = document.getElementById("model");
+    const resolutionInput = document.getElementById("resolution");
+    const verticalScaleInput = document.getElementById("verticalScale");
+
+    const resolutionValue = document.getElementById("resolutionValue");
+    const verticalScaleValue = document.getElementById("verticalScaleValue");
+
+    const showPathCheckbox = document.getElementById("showPath");
+    const animateParticleCheckbox = document.getElementById("animateParticle");
+
+    const resetCameraButton = document.getElementById("resetCamera");
+    const statusText = document.getElementById("status");
+
+    const domain = {
+      xmin: -3.0,
+      xmax: 3.0,
+      ymin: -3.0,
+      ymax: 3.0
+    };
+
+    let currentEnergyData = {
+      min: 0,
+      max: 1,
+      transitionPoint: null
+    };
+
+    /*
+     * 初始化 Three.js 場景
+     */
+    function init() {
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x111827);
+
+      camera = new THREE.PerspectiveCamera(
+        45,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        1000
+      );
+
+      camera.position.set(7, 6, 7);
+
+      renderer = new THREE.WebGLRenderer({
+        antialias: true
+      });
+
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+
+      app.appendChild(renderer.domElement);
+
+      controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+      controls.target.set(0, 0, 0);
+
+      createLights();
+      createAxes();
+      createSurface();
+      createReactionPath();
+      createReactionParticle();
+      createTransitionMarker();
+
+      window.addEventListener("resize", onWindowResize);
+
+      modelSelect.addEventListener("change", updateAll);
+      resolutionInput.addEventListener("input", updateAll);
+      verticalScaleInput.addEventListener("input", updateAll);
+
+      showPathCheckbox.addEventListener("change", () => {
+        if (reactionPath) {
+          reactionPath.visible = showPathCheckbox.checked;
+        }
+
+        if (reactionParticle) {
+          reactionParticle.visible =
+            showPathCheckbox.checked &&
+            animateParticleCheckbox.checked;
+        }
+
+        if (transitionMarker) {
+          transitionMarker.visible = showPathCheckbox.checked;
+        }
+      });
+
+      animateParticleCheckbox.addEventListener("change", () => {
+        if (reactionParticle) {
+          reactionParticle.visible =
+            showPathCheckbox.checked &&
+            animateParticleCheckbox.checked;
+        }
+      });
+
+      resetCameraButton.addEventListener("click", resetCamera);
+
+      statusText.textContent = "PES 建立完成";
+      animate();
+    }
+
+    /*
+     * 建立光源
+     */
+    function createLights() {
+      const ambientLight = new THREE.AmbientLight(
+        0xffffff,
+        1.3
+      );
+
+      scene.add(ambientLight);
+
+      const directionalLight = new THREE.DirectionalLight(
+        0xffffff,
+        2.0
+      );
+
+      directionalLight.position.set(5, 8, 5);
+      scene.add(directionalLight);
+    }
+
+    /*
+     * 建立 x、y、z 軸
+     */
+    function createAxes() {
+      const axesHelper = new THREE.AxesHelper(4.0);
+      scene.add(axesHelper);
+
+      const gridHelper = new THREE.GridHelper(
+        6,
+        12,
+        0x4b5563,
+        0x374151
+      );
+
+      gridHelper.position.y = -1.5;
+      scene.add(gridHelper);
+    }
+
+    /*
+     * 勢能函數
+     */
+    function potentialEnergy(x, y) {
+      const model = modelSelect.value;
+
+      /*
+       * 模型一：雙井勢能
+       *
+       * V(x,y) = a(x² - 1)² + by² + cxy
+       */
+      if (model === "doubleWell") {
+        const a = 1.0;
+        const b = 0.5;
+        const c = 0.2;
+
+        return (
+          a * Math.pow(x * x - 1.0, 2.0) +
+          b * y * y +
+          c * x * y
+        );
+      }
+
+      /*
+       * 模型二：兩個 Gaussian 低能井
+       */
+      if (model === "gaussian") {
+        const well1 =
+          -2.2 *
+          Math.exp(
+            -(
+              Math.pow(x + 1.2, 2) +
+              Math.pow(y + 0.8, 2)
+            ) / 0.5
+          );
+
+        const well2 =
+          -1.8 *
+          Math.exp(
+            -(
+              Math.pow(x - 1.1, 2) +
+              Math.pow(y - 0.6, 2)
+            ) / 0.7
+          );
+
+        const background = 0.12 * (x * x + y * y);
+
+        return well1 + well2 + background;
+      }
+
+      /*
+       * 模型三：Müller–Brown-like surface
+       */
+      if (model === "mullerBrown") {
+        const A = [-200, -100, -170, 15];
+        const a = [-1, -1, -6.5, 0.7];
+        const b = [0, 0, 11, 0.6];
+        const c = [-10, -10, -6.5, 0.7];
+
+        const x0 = [1, 0, -0.5, -1];
+        const y0 = [0, 0.5, 1.5, 1];
+
+        let value = 0;
+
+        for (let i = 0; i < 4; i++) {
+          const dx = x - x0[i];
+          const dy = y - y0[i];
+
+          value += A[i] * Math.exp(
+            a[i] * dx * dx +
+            b[i] * dx * dy +
+            c[i] * dy * dy
+          );
+        }
+
+        return value / 100.0;
+      }
+
+      return 0;
+    }
+
+    /*
+     * 建立 3D PES 曲面
+     */
+    function createSurface() {
+      if (surfaceMesh) {
+        scene.remove(surfaceMesh);
+        surfaceMesh.geometry.dispose();
+        surfaceMesh.material.dispose();
+        surfaceMesh = null;
+      }
+
+      const resolution = Number(resolutionInput.value);
+      const verticalScale = Number(verticalScaleInput.value);
+
+      resolutionValue.textContent = resolution;
+      verticalScaleValue.textContent =
+        verticalScale.toFixed(1);
+
+      const values = [];
+
+      let minValue = Infinity;
+      let maxValue = -Infinity;
+
+      /*
+       * 第一步：計算所有網格點的勢能
+       */
+      for (let j = 0; j <= resolution; j++) {
+        const y =
+          domain.ymin +
+          (domain.ymax - domain.ymin) *
+          j / resolution;
+
+        for (let i = 0; i <= resolution; i++) {
+          const x =
+            domain.xmin +
+            (domain.xmax - domain.xmin) *
+            i / resolution;
+
+          const value = potentialEnergy(x, y);
+
+          values.push({
+            x,
+            y,
+            value
+          });
+
+          minValue = Math.min(minValue, value);
+          maxValue = Math.max(maxValue, value);
+        }
+      }
+
+      const range = maxValue - minValue || 1;
+
+      const positions = new Float32Array(
+        values.length * 3
+      );
+
+      const colors = new Float32Array(
+        values.length * 3
+      );
+
+      /*
+       * 第二步：建立頂點與顏色
+       */
+      for (let index = 0; index < values.length; index++) {
+        const point = values[index];
+
+        const normalized =
+          (point.value - minValue) / range;
+
+        positions[index * 3 + 0] = point.x;
+        positions[index * 3 + 1] =
+          point.value * verticalScale;
+        positions[index * 3 + 2] = point.y;
+
+        const color = energyColor(normalized);
+
+        colors[index * 3 + 0] = color.r;
+        colors[index * 3 + 1] = color.g;
+        colors[index * 3 + 2] = color.b;
+      }
+
+      /*
+       * 第三步：建立三角形索引
+       */
+      const indices = [];
+
+      for (let j = 0; j < resolution; j++) {
+        for (let i = 0; i < resolution; i++) {
+          const topLeft =
+            j * (resolution + 1) + i;
+
+          const topRight = topLeft + 1;
+
+          const bottomLeft =
+            (j + 1) * (resolution + 1) + i;
+
+          const bottomRight = bottomLeft + 1;
+
+          indices.push(
+            topLeft,
+            bottomLeft,
+            topRight,
+
+            topRight,
+            bottomLeft,
+            bottomRight
+          );
+        }
+      }
+
+      const geometry = new THREE.BufferGeometry();
+
+      geometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(positions, 3)
+      );
+
+      geometry.setAttribute(
+        "color",
+        new THREE.BufferAttribute(colors, 3)
+      );
+
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+
+      const material = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        roughness: 0.65,
+        metalness: 0.05
+      });
+
+      surfaceMesh = new THREE.Mesh(
+        geometry,
+        material
+      );
+
+      scene.add(surfaceMesh);
+
+      currentEnergyData.min = minValue;
+      currentEnergyData.max = maxValue;
+
+      /*
+       * 找出近似過渡狀態：
+       * 這裡用反應路徑中能量最高的點作為示範
+       */
+      currentEnergyData.transitionPoint =
+        findTransitionPoint();
+
+      updateTransitionMarker();
+    }
+
+    /*
+     * 將低能量到高能量映射成藍色到紅色
+     */
+    function energyColor(normalizedEnergy) {
+      const color = new THREE.Color();
+
+      color.setHSL(
+        0.68 - 0.68 * normalizedEnergy,
+        0.85,
+        0.5
+      );
+
+      return color;
+    }
+
+    /*
+     * 定義一條示範反應路徑
+     *
+     * s = 0：反應物區域
+     * s = 1：生成物區域
+     */
+    function reactionCoordinates(s) {
+      const x = -2.0 + 4.0 * s;
+      const y = 0.3 * Math.sin(Math.PI * s);
+
+      return { x, y };
+    }
+
+    /*
+     * 取得反應路徑上的 3D 座標
+     */
+    function reactionPathPosition(s) {
+      const coordinates = reactionCoordinates(s);
+      const energy = potentialEnergy(
+        coordinates.x,
+        coordinates.y
+      );
+
+      const verticalScale =
+        Number(verticalScaleInput.value);
+
+      return new THREE.Vector3(
+        coordinates.x,
+        energy * verticalScale + 0.06,
+        coordinates.y
+      );
+    }
+
+    /*
+     * 建立白色反應路徑
+     */
+    function createReactionPath() {
+      if (reactionPath) {
+        scene.remove(reactionPath);
+        reactionPath.geometry.dispose();
+        reactionPath.material.dispose();
+      }
+
+      const points = [];
+
+      for (let i = 0; i <= 150; i++) {
+        const s = i / 150;
+        points.push(reactionPathPosition(s));
+      }
+
+      const geometry =
+        new THREE.BufferGeometry().setFromPoints(points);
+
+      const material = new THREE.LineBasicMaterial({
+        color: 0xffffff,
+        linewidth: 3
+      });
+
+      reactionPath = new THREE.Line(
+        geometry,
+        material
+      );
+
+      reactionPath.visible =
+        showPathCheckbox.checked;
+
+      scene.add(reactionPath);
+    }
+
+    /*
+     * 建立沿著反應路徑移動的粒子
+     */
+    function createReactionParticle() {
+      if (reactionParticle) {
+        scene.remove(reactionParticle);
+        reactionParticle.geometry.dispose();
+        reactionParticle.material.dispose();
+      }
+
+      const geometry = new THREE.SphereGeometry(
+        0.10,
+        24,
+        24
+      );
+
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0x555555,
+        roughness: 0.3
+      });
+
+      reactionParticle = new THREE.Mesh(
+        geometry,
+        material
+      );
+
+      reactionParticle.visible =
+        showPathCheckbox.checked &&
+        animateParticleCheckbox.checked;
+
+      scene.add(reactionParticle);
+    }
+
+    /*
+     * 建立過渡狀態標記
+     */
+    function createTransitionMarker() {
+      const geometry = new THREE.SphereGeometry(
+        0.14,
+        24,
+        24
+      );
+
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffd700,
+        emissive: 0x553300,
+        roughness: 0.25
+      });
+
+      transitionMarker = new THREE.Mesh(
+        geometry,
+        material
+      );
+
+      transitionMarker.visible =
+        showPathCheckbox.checked;
+
+      scene.add(transitionMarker);
+      updateTransitionMarker();
+    }
+
+    /*
+     * 找出反應路徑上的最高能量點
+     */
+    function findTransitionPoint() {
+      let highestEnergy = -Infinity;
+      let highestS = 0;
+
+      for (let i = 0; i <= 200; i++) {
+        const s = i / 200;
+        const coordinate = reactionCoordinates(s);
+        const energy = potentialEnergy(
+          coordinate.x,
+          coordinate.y
+        );
+
+        if (energy > highestEnergy) {
+          highestEnergy = energy;
+          highestS = s;
+        }
+      }
+
+      return {
+        s: highestS,
+        energy: highestEnergy
+      };
+    }
+
+    /*
+     * 更新過渡狀態標記位置
+     */
+    function updateTransitionMarker() {
+      if (!transitionMarker) {
+        return;
+      }
+
+      if (!currentEnergyData.transitionPoint) {
+        return;
+      }
+
+      const s =
+        currentEnergyData.transitionPoint.s;
+
+      transitionMarker.position.copy(
+        reactionPathPosition(s)
+      );
+
+      transitionMarker.visible =
+        showPathCheckbox.checked;
+    }
+
+    /*
+     * 更新所有圖形
+     */
+    function updateAll() {
+      statusText.textContent = "正在更新 PES...";
+
+      createSurface();
+      createReactionPath();
+
+      if (reactionParticle) {
+        reactionParticle.position.copy(
+          reactionPathPosition(animationProgress)
+        );
+      }
+
+      statusText.textContent = "PES 更新完成";
+    }
+
+    /*
+     * 更新反應粒子
+     */
+    function updateReactionParticle() {
+      if (!reactionParticle) {
+        return;
+      }
+
+      if (
+        !showPathCheckbox.checked ||
+        !animateParticleCheckbox.checked
+      ) {
+        reactionParticle.visible = false;
+        return;
+      }
+
+      reactionParticle.visible = true;
+
+      animationProgress += 0.0025;
+
+      if (animationProgress > 1) {
+        animationProgress = 0;
+      }
+
+      reactionParticle.position.copy(
+        reactionPathPosition(animationProgress)
+      );
+    }
+
+    /*
+     * 重設相機視角
+     */
+    function resetCamera() {
+      camera.position.set(7, 6, 7);
+      controls.target.set(0, 0, 0);
+      controls.update();
+    }
+
+    /*
+     * 瀏覽器視窗大小改變時更新畫面
+     */
+    function onWindowResize() {
+      camera.aspect =
+        window.innerWidth / window.innerHeight;
+
+      camera.updateProjectionMatrix();
+
+      renderer.setSize(
+        window.innerWidth,
+        window.innerHeight
+      );
+    }
+
+    /*
+     * 動畫迴圈
+     */
+    function animate() {
+      requestAnimationFrame(animate);
+
+      updateReactionParticle();
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    init();
+  </script>
+</body>
+</html>
